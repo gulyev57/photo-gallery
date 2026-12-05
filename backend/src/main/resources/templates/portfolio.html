@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="tr" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title th:text="${profile.username} + ' | PhotoGallery'">Portfolyo | PhotoGallery</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#f7f6f2;color:#222;font:16px/1.6 system-ui,sans-serif}a{color:inherit}header{border-bottom:1px solid #ddd;padding:1.25rem 6%;display:flex;justify-content:space-between}header a{text-decoration:none;font-weight:700;letter-spacing:.08em}main{max-width:1100px;margin:auto;padding:5rem 6%}h1{font-size:clamp(2.5rem,8vw,5rem);line-height:1.1;margin:.5rem 0}h2{margin-top:4rem}.eyebrow{font-size:.75rem;letter-spacing:.18em;color:#66756a}.albums{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem}.album{background:#fff;border:1px solid #e5e4df;padding:1.5rem;text-decoration:none;min-height:120px}.album:hover{border-color:#526c59}.album h3{margin:0}.muted{color:#666}.avatar{width:96px;height:96px;object-fit:cover;border-radius:50%}
+  </style>
+</head>
+<body>
+<header><a href="/">PHOTO GALLERY.</a><a href="/explore">Keşfet ↗</a></header>
+<main>
+  <p class="eyebrow">FOTOĞRAFÇI PORTFOLYOSU</p>
+  <img class="avatar" th:if="${profile.profileImageUrl != null}" th:src="${profile.profileImageUrl}" alt="Profil fotoğrafı">
+  <h1 th:text="${profile.username}">Fotoğrafçı</h1>
+  <p class="muted" th:text="${profile.bio != null and !profile.bio.isBlank() ? profile.bio : 'Henüz biyografi eklenmemiş.'}">Biyografi</p>
+  <h2>Albümler</h2>
+  <p class="muted" th:if="${#lists.isEmpty(albums)}">Henüz herkese açık albüm yok.</p>
+  <section class="albums" aria-label="Herkese açık albümler">
+    <a class="album" th:each="album : ${albums}" th:href="@{/albums/{id}(id=${album.id})}">
+      <h3 th:text="${album.title}">Albüm</h3><p class="muted" th:if="${album.description != null}" th:text="${album.description}">Açıklama</p>
+    </a>
+  </section>
+</main>
+</body>
+</html>
