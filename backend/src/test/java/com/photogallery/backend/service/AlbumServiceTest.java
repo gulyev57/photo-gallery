@@ -9,6 +9,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import org.springframework.test.util.ReflectionTestUtils;
 
 class AlbumServiceTest {
     @Test void masterAlbumCannotBeDeleted() {
@@ -19,5 +20,18 @@ class AlbumServiceTest {
         var service=new AlbumService(albums,mock(UserRepository.class),mock(JdbcTemplate.class));
         assertThrows(ResponseStatusException.class, () -> service.delete(1L,"alice","recursive"));
         assertNull(master.getDeletedAt());
+    }
+    @Test void movingPrivateAlbumPhotosToPublicParentIsRejected() {
+        var albums=mock(AlbumRepository.class);
+        var jdbc=mock(JdbcTemplate.class);
+        var user=new User(); user.setUsername("alice");
+        var parent=new Album(); parent.setOwner(user); ReflectionTestUtils.setField(parent,"id",1L);
+        var child=new Album(); child.setOwner(user); child.setParent(parent); child.setPrivacy(true);
+        ReflectionTestUtils.setField(child,"id",2L);
+        when(albums.findById(2L)).thenReturn(Optional.of(child));
+        when(jdbc.queryForObject("SELECT COUNT(*) FROM photos WHERE album_id = ?",Long.class,2L)).thenReturn(1L);
+        var service=new AlbumService(albums,mock(UserRepository.class),jdbc);
+        assertEquals(409,assertThrows(ResponseStatusException.class, () -> service.delete(2L,"alice","move")).getStatusCode().value());
+        assertNull(child.getDeletedAt());
     }
 }

@@ -63,7 +63,15 @@ public class AlbumService {
         Album a=owned(id,username);
         if (a.isMaster()) throw error(HttpStatus.BAD_REQUEST,"Master album cannot be deleted");
         if ("move".equals(mode)) {
-            for (Album child: albums.findByParentId(id)) child.setParent(a.getParent());
+            boolean wouldReveal = a.isPrivacy() && AlbumAccess.isPublic(a.getParent());
+            if (wouldReveal) {
+                Long count = jdbc.queryForObject("SELECT COUNT(*) FROM photos WHERE album_id = ?", Long.class, id);
+                if (count != null && count > 0) throw error(HttpStatus.CONFLICT, "Move would expose private photos; move them to a private album first");
+            }
+            for (Album child: albums.findByParentId(id)) {
+                if (wouldReveal) child.setPrivacy(true);
+                child.setParent(a.getParent());
+            }
             jdbc.update("UPDATE photos SET album_id = ? WHERE album_id = ?", a.getParent().getId(), id);
             a.setDeletedAt(LocalDateTime.now()); a.setEffectiveDeleted(true);
         } else if ("recursive".equals(mode)) {
