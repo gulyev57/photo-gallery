@@ -1,12 +1,12 @@
 package com.photogallery.backend.cleanup;
 
 import com.photogallery.backend.service.CloudinaryService;
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -49,7 +49,7 @@ public class MediaCleanupService {
     public record Summary(int recovered, int enqueued, int completed, int retried, int failed, int cancelled, int albumsPurged) {}
     public record ClaimedJob(long id, Long photoId, String publicId, int attemptCount) {}
 
-    private LocalDateTime nowUtc() { return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC); }
+    private LocalDateTime nowUtc() { return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS); }
 
     /** Persists a durable cleanup job when an upload fails DB persistence and immediate compensation also fails. */
     public void enqueueOrphanAsset(String publicId, String reason) {
@@ -62,7 +62,7 @@ public class MediaCleanupService {
             "ON DUPLICATE KEY UPDATE status = IF(status IN ('CANCELLED','FAILED'), 'RETRY', status), " +
             "next_attempt_at = IF(status IN ('CANCELLED','FAILED'), VALUES(next_attempt_at), next_attempt_at), " +
             "last_error = VALUES(last_error)",
-            publicId, CleanupPolicy.STATUS_RETRY, Timestamp.valueOf(now), truncated));
+            publicId, CleanupPolicy.STATUS_RETRY, now, truncated));
     }
 
     public Summary runCleanupCycle() {
@@ -102,7 +102,7 @@ public class MediaCleanupService {
             "    last_error = COALESCE(last_error, 'Recovered after stale claim timeout') " +
             "WHERE status = ? AND claimed_at IS NOT NULL AND claimed_at <= ?",
             properties.getMaxAttempts(), CleanupPolicy.STATUS_FAILED, CleanupPolicy.STATUS_RETRY,
-            Timestamp.valueOf(now), CleanupPolicy.STATUS_IN_PROGRESS, Timestamp.valueOf(staleBefore)));
+            now, CleanupPolicy.STATUS_IN_PROGRESS, staleBefore));
         return updated == null ? 0 : updated;
     }
 
@@ -110,8 +110,6 @@ public class MediaCleanupService {
     public int enqueueExpiredPhotos() {
         LocalDateTime now = nowUtc();
         LocalDateTime cutoff = now.minus(properties.retentionDuration());
-        Timestamp cutoffTs = Timestamp.valueOf(cutoff);
-        Timestamp nowTs = Timestamp.valueOf(now);
 
         Integer count = transactions.execute(status -> {
             String findExpiredSql =
@@ -124,7 +122,7 @@ public class MediaCleanupService {
                 "SELECT p.id, p.cloudinary_public_id FROM photos p " +
                 "WHERE (p.deleted_at IS NOT NULL AND p.deleted_at <= ?) " +
                 "   OR (p.deleted_at IS NULL AND p.album_id IN (SELECT id FROM expired_albums))";
-            List<Map<String, Object>> candidates = jdbc.queryForList(findExpiredSql, cutoffTs, cutoffTs, cutoffTs);
+            List<Map<String, Object>> candidates = jdbc.queryForList(findExpiredSql, cutoff, cutoff, cutoff);
             int inserted = 0;
             for (Map<String, Object> row : candidates) {
                 long photoId = ((Number) row.get("id")).longValue();
@@ -140,7 +138,7 @@ public class MediaCleanupService {
                     "  claimed_by = IF(status = 'CANCELLED', NULL, claimed_by), " +
                     "  claimed_at = IF(status = 'CANCELLED', NULL, claimed_at), " +
                     "  last_error = IF(status = 'CANCELLED', NULL, last_error)",
-                    photoId, publicId, CleanupPolicy.STATUS_PENDING, nowTs);
+                    photoId, publicId, CleanupPolicy.STATUS_PENDING, now);
                 if (affected > 0) inserted++;
             }
             return inserted;
@@ -151,7 +149,6 @@ public class MediaCleanupService {
     /** Atomically claims one due job using row-level locking to avoid duplicate execution across workers. */
     public ClaimedJob claimNextJob() {
         LocalDateTime now = nowUtc();
-        Timestamp nowTs = Timestamp.valueOf(now);
         return transactions.execute(status -> {
             List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT id, photo_id, cloudinary_public_id, attempt_count " +
@@ -159,7 +156,7 @@ public class MediaCleanupService {
                 "WHERE status IN (?, ?) AND next_attempt_at <= ? " +
                 "ORDER BY next_attempt_at ASC, id ASC " +
                 "LIMIT 1 FOR UPDATE SKIP LOCKED",
-                CleanupPolicy.STATUS_PENDING, CleanupPolicy.STATUS_RETRY, nowTs);
+                CleanupPolicy.STATUS_PENDING, CleanupPolicy.STATUS_RETRY, now);
             if (rows.isEmpty()) return null;
             Map<String, Object> row = rows.get(0);
             long jobId = ((Number) row.get("id")).longValue();
@@ -168,7 +165,7 @@ public class MediaCleanupService {
             int nextAttempt = ((Number) row.get("attempt_count")).intValue() + 1;
             jdbc.update(
                 "UPDATE media_cleanup_jobs SET status = ?, attempt_count = ?, claimed_by = ?, claimed_at = ? WHERE id = ?",
-                CleanupPolicy.STATUS_IN_PROGRESS, nextAttempt, workerId, nowTs, jobId);
+                CleanupPolicy.STATUS_IN_PROGRESS, nextAttempt, workerId, now, jobId);
             return new ClaimedJob(jobId, photoId, publicId, nextAttempt);
         });
     }
@@ -224,7 +221,7 @@ public class MediaCleanupService {
         String safeError = truncateError(error);
         transactions.executeWithoutResult(status -> jdbc.update(
             "UPDATE media_cleanup_jobs SET status = ?, claimed_by = NULL, claimed_at = NULL, next_attempt_at = ?, last_error = ? WHERE id = ?",
-            nextStatus, Timestamp.valueOf(nextAttempt), safeError, job.id()));
+            nextStatus, nextAttempt, safeError, job.id()));
         log.warn("Cleanup job {} for asset {} transitioned to {} (attempt {}): {}",
             job.id(), job.publicId(), nextStatus, job.attemptCount(), safeError);
         return nextStatus;
@@ -233,7 +230,6 @@ public class MediaCleanupService {
     /** Deletes expired, non-master, empty deleted albums leaf-first while preserving referential integrity. */
     public int purgeExpiredEmptyAlbums() {
         LocalDateTime cutoff = nowUtc().minus(properties.retentionDuration());
-        Timestamp cutoffTs = Timestamp.valueOf(cutoff);
         Integer purged = transactions.execute(status -> {
             int totalDeleted = 0;
             while (true) {
@@ -247,7 +243,7 @@ public class MediaCleanupService {
                     "SELECT ea.id FROM expired_albums ea " +
                     "WHERE NOT EXISTS (SELECT 1 FROM albums child WHERE child.parent_album_id = ea.id) " +
                     "  AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.album_id = ea.id)";
-                List<Long> leaves = jdbc.queryForList(leafSql, Long.class, cutoffTs, cutoffTs);
+                List<Long> leaves = jdbc.queryForList(leafSql, Long.class, cutoff, cutoff);
                 if (leaves.isEmpty()) break;
                 int roundDeleted = 0;
                 for (Long albumId : leaves) {
