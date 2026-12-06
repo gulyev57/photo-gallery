@@ -1,5 +1,6 @@
 package com.photogallery.backend.service;
 
+import com.photogallery.backend.cleanup.MediaCleanupService;
 import com.photogallery.backend.entity.Album;
 import com.photogallery.backend.entity.Photo;
 import com.photogallery.backend.repository.AlbumRepository;
@@ -24,8 +25,15 @@ public class PhotoService {
     private static final Logger log = LoggerFactory.getLogger(PhotoService.class);
     private final PhotoRepository photos; private final AlbumRepository albums; private final JdbcTemplate jdbc;
     private final CloudinaryService cloud; private final TransactionTemplate transactions;
+    private final MediaCleanupService cleanupService;
+    @org.springframework.beans.factory.annotation.Autowired
+    public PhotoService(PhotoRepository photos, AlbumRepository albums, JdbcTemplate jdbc, CloudinaryService cloud,
+                        TransactionTemplate transactions, MediaCleanupService cleanupService) {
+        this.photos=photos; this.albums=albums; this.jdbc=jdbc; this.cloud=cloud;
+        this.transactions=transactions; this.cleanupService=cleanupService;
+    }
     public PhotoService(PhotoRepository photos, AlbumRepository albums, JdbcTemplate jdbc, CloudinaryService cloud, TransactionTemplate transactions) {
-        this.photos=photos; this.albums=albums; this.jdbc=jdbc; this.cloud=cloud; this.transactions=transactions;
+        this(photos, albums, jdbc, cloud, transactions, null);
     }
     public record Input(String title, String description, String location, Long albumId, Long categoryId, String tags) {}
     public record View(Long id, String title, String description, String location, String imageUrl, String thumbnailUrl,
@@ -44,6 +52,7 @@ public class PhotoService {
     private Photo photo(long id, String username, boolean mustOwn) {
         Photo p=photos.findById(id).orElseThrow(() -> error(HttpStatus.NOT_FOUND,"Photo not found"));
         if (p.getDeletedAt()!=null || !visible(p.getAlbum(),username)) throw error(HttpStatus.NOT_FOUND,"Photo not found");
+        if (p.isModerationHidden() && !owner(p.getAlbum(),username)) throw error(HttpStatus.NOT_FOUND,"Photo not found");
         if (mustOwn && !owner(p.getAlbum(),username)) throw error(HttpStatus.FORBIDDEN,"Not the photo owner");
         return p;
     }
@@ -64,6 +73,7 @@ public class PhotoService {
         String needle=search==null?"":search.trim().toLowerCase(Locale.ROOT);
         String tagNeedle=tag==null?"":tag.trim();
         List<View> matches=photos.findByDeletedAtIsNullOrderByIdDesc().stream().filter(p -> visible(p.getAlbum(),username))
+            .filter(p -> !p.isModerationHidden() || (albumId!=null && owner(p.getAlbum(),username)))
             .filter(p -> albumId==null || albumId.equals(p.getAlbum().getId()))
             .filter(p -> category==null || category.equals(p.getCategoryId()))
             .filter(p -> needle.isEmpty() || (p.getTitle()+" "+(p.getDescription()==null?"":p.getDescription())+" "+(p.getLocation()==null?"":p.getLocation())).toLowerCase(Locale.ROOT).contains(needle))
@@ -112,7 +122,13 @@ public class PhotoService {
             });
         } catch (RuntimeException ex) {
             try { cloud.delete(publicId); }
-            catch (Exception cleanup) { log.error("Cloudinary compensation failed for restricted asset {}", publicId); }
+            catch (Exception cleanup) {
+                log.error("Cloudinary compensation failed for restricted asset {}", publicId);
+                if (cleanupService != null) {
+                    try { cleanupService.enqueueOrphanAsset(publicId, cleanup.getMessage()); }
+                    catch (Exception persistEx) { log.error("Failed to persist orphan cleanup job for {}", publicId); }
+                }
+            }
             throw ex;
         }
     }
