@@ -60,8 +60,16 @@ public class CloudinaryService {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Image upload failed", ex);
         }
     }
-    public void delete(String id) throws IOException { client().uploader().destroy(id, ObjectUtils.asMap("resource_type", "image", "type", "authenticated", "invalidate", true)); }
-    private Transformation<?> transform(int width) { return new Transformation<>().width(width).crop("limit"); }
+    public void delete(String id) throws IOException { destroyWithResult(id); }
+    public String destroyWithResult(String id) throws IOException {
+        Map<?, ?> result = client().uploader().destroy(id, ObjectUtils.asMap("resource_type", "image", "type", "authenticated", "invalidate", true));
+        Object value = result == null ? null : result.get("result");
+        return value == null ? null : value.toString();
+    }
+    private Transformation<?> transform(int width) {
+        // Respect EXIF orientation on delivery and strip embedded image profiles/EXIF/GPS metadata.
+        return new Transformation<>().width(width).crop("limit").angle("exif").flags("strip_profile");
+    }
     public record Image(byte[] bytes, String contentType) {}
     public Image image(String id, boolean thumbnail) {
         try {
