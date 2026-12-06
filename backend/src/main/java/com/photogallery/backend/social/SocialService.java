@@ -11,12 +11,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import com.photogallery.backend.v2notifications.NotificationWriter;
 
 /** Operations on the schema's social tables. Every photo operation checks its album ancestry. */
 @Service
 public class SocialService {
     private final JdbcTemplate jdbc;
-    public SocialService(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    private final NotificationWriter notifications;
+    public SocialService(JdbcTemplate jdbc, NotificationWriter notifications) { this.jdbc = jdbc; this.notifications = notifications; }
 
     private ResponseStatusException error(HttpStatus status, String message) { return new ResponseStatusException(status, message); }
     private long userId(String username) {
@@ -38,10 +40,14 @@ public class SocialService {
         if (value instanceof Boolean flag) return flag ? 1 : 0;
         return ((Number)value).longValue();
     }
+    private long photoOwner(long photoId) {
+        return jdbc.queryForObject("SELECT a.user_id FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.id=?", Long.class, photoId);
+    }
+    private long insertedId() { return jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class); }
 
-    /** Reject deleted photos and albums, including hidden or deleted ancestors. */
+    /** Reject deleted, moderation-hidden, or private-ancestor photos. */
     public void requireVisiblePhoto(long photoId, String username) {
-        Map<String,Object> photo = one("SELECT album_id FROM photos WHERE id = ? AND deleted_at IS NULL", photoId);
+        Map<String,Object> photo = one("SELECT album_id FROM photos WHERE id = ? AND deleted_at IS NULL AND moderation_hidden = 0", photoId);
         Long albumId = number(photo.get("album_id"));
         Long viewer = username == null ? null : userId(username);
         Set<Long> seen = new HashSet<>();
@@ -63,6 +69,7 @@ public class SocialService {
         long user = userId(username);
         try { jdbc.update("INSERT INTO likes(photo_id,user_id) VALUES (?,?)", photoId, user); }
         catch (DuplicateKeyException ex) { throw error(HttpStatus.CONFLICT, "Photo already liked"); }
+        notifications.create(photoOwner(photoId), user, "LIKE", "PHOTO", photoId);
     }
     @Transactional
     public void unlike(long photoId, String username) {
@@ -71,12 +78,14 @@ public class SocialService {
     }
     public List<Map<String,Object>> comments(long photoId, String username) {
         requireVisiblePhoto(photoId, username);
-        return jdbc.queryForList("SELECT c.id, c.photo_id AS photoId, c.user_id AS userId, u.username, c.content, c.created_at AS createdAt, c.updated_at AS updatedAt FROM comments c JOIN users u ON u.id = c.user_id WHERE c.photo_id = ? ORDER BY c.created_at, c.id", photoId);
+        return jdbc.queryForList("SELECT c.id, c.photo_id AS photoId, c.user_id AS userId, u.username, c.content, c.created_at AS createdAt, c.updated_at AS updatedAt FROM comments c JOIN users u ON u.id = c.user_id WHERE c.photo_id = ? AND c.moderation_hidden = 0 ORDER BY c.created_at, c.id", photoId);
     }
     @Transactional
     public void addComment(long photoId, String username, String content) {
         requireVisiblePhoto(photoId, username);
-        jdbc.update("INSERT INTO comments(user_id,photo_id,content) VALUES (?,?,?)", userId(username), photoId, valid(content, 250, "Comment"));
+        long actor=userId(username);
+        jdbc.update("INSERT INTO comments(user_id,photo_id,content) VALUES (?,?,?)", actor, photoId, valid(content, 250, "Comment"));
+        notifications.create(photoOwner(photoId), actor, "COMMENT", "COMMENT", insertedId());
     }
     @Transactional
     public void updateComment(long id, String username, String content) {
@@ -98,6 +107,7 @@ public class SocialService {
         if (requester == requesteeId) throw error(HttpStatus.BAD_REQUEST, "Cannot contact yourself");
         one("SELECT id FROM users WHERE id = ?", requesteeId);
         jdbc.update("INSERT INTO contact_requests(requester_id,requestee_id,message,status) VALUES (?,?,?,0)", requester, requesteeId, valid(message, 5000, "Message"));
+        notifications.create(requesteeId,requester,"CONTACT_REQUEST","CONTACT",insertedId());
     }
     public List<Map<String,Object>> contacts(String username, boolean incoming) {
         String side = incoming ? "requestee_id" : "requester_id";
@@ -106,11 +116,12 @@ public class SocialService {
     @Transactional
     public void respond(long id, String username, int status) {
         if (status != 1 && status != 2) throw error(HttpStatus.BAD_REQUEST, "Status must be 1 (accepted) or 2 (rejected)");
-        Map<String,Object> request = one("SELECT requestee_id, status FROM contact_requests WHERE id = ?", id);
+        Map<String,Object> request = one("SELECT requester_id, requestee_id, status FROM contact_requests WHERE id = ?", id);
         if (number(request.get("requestee_id")) != userId(username)) throw error(HttpStatus.FORBIDDEN, "Not your request");
         if (number(request.get("status")) != 0) throw error(HttpStatus.CONFLICT, "Request has already been answered");
         int updated = jdbc.update("UPDATE contact_requests SET status = ? WHERE id = ? AND status = 0", status, id);
         if (updated == 0) throw error(HttpStatus.CONFLICT, "Request has already been answered");
+        notifications.create(number(request.get("requester_id")), userId(username), status==1?"CONTACT_ACCEPTED":"CONTACT_REJECTED", "CONTACT", id);
     }
     public List<Map<String,Object>> categories() { return jdbc.queryForList("SELECT id, name FROM categories ORDER BY name"); }
     public List<Map<String,Object>> tags() { return jdbc.queryForList("SELECT id, tag FROM tags ORDER BY tag"); }
