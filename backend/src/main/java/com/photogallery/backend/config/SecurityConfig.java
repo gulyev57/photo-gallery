@@ -26,6 +26,8 @@ public class SecurityConfig {
     @Bean AuthenticationManager authenticationManager(AuthenticationConfiguration config) throws Exception { return config.getAuthenticationManager(); }
     @Bean SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http.authorizeHttpRequests(auth -> auth
+            .requestMatchers("/api/admin/**").hasRole("ADMIN")
+            .requestMatchers("/api/trash/**", "/api/notifications/**", "/api/collections/**", "/api/analytics/**").authenticated()
             .requestMatchers("/api/auth/me", "/api/contacts/**").authenticated()
             .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login").permitAll()
             .requestMatchers(HttpMethod.GET, "/**").permitAll()

@@ -75,11 +75,12 @@ public class AlbumService {
             jdbc.update("UPDATE photos SET album_id = ? WHERE album_id = ?", a.getParent().getId(), id);
             a.setDeletedAt(LocalDateTime.now()); a.setEffectiveDeleted(true);
         } else if ("recursive".equals(mode)) {
-            markDeleted(a);
+            a.setDeletedAt(LocalDateTime.now());
+            markEffectivelyDeleted(a);
         } else throw error(HttpStatus.BAD_REQUEST,"Use move or recursive deletion mode");
     }
-    private void markDeleted(Album a) {
-        a.setDeletedAt(LocalDateTime.now()); a.setEffectiveDeleted(true);
-        for (Album child: albums.findByParentId(a.getId())) markDeleted(child);
+    private void markEffectivelyDeleted(Album a) {
+        a.setEffectiveDeleted(true);
+        for (Album child: albums.findByParentId(a.getId())) markEffectivelyDeleted(child);
     }
 }
