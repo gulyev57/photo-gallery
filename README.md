@@ -1,94 +1,88 @@
-# PhotoGallery
+# PhotoGallery (V2)
 
-Fotoğrafçıların albümler içinde portfolyo yayımlaması için geliştirilen üniversite Web Design and Programming projesi. Java 21 / Spring Boot backend'i, MySQL şeması, React / Vite frontend'i, Thymeleaf ile sunucu tarafında render edilen profil sayfası ve Cloudinary entegrasyonu içerir.
+Fotoğrafçıların iç içe albümlerle portfolyo yayımlaması, topluluk etkileşimi kurması, harita üzerinde fotoğraf keşfetmesi ve verilerini güvenle yönetmesi için geliştirilen Web Design and Programming dönem projesi. Java 21 / Spring Boot 3.5.16 backend, MySQL 8.4 (18 ilişkisel tablo — 9 MVP + 9 V2), React 18 / Vite 8 / Leaflet frontend, sunucu tarafında render edilen Thymeleaf portfolyo sayfası ve kısıtlı (`authenticated`) Cloudinary entegrasyonundan oluşur.
 
-> Gerçek Cloudinary hesabıyla upload/delivery, canlı deployment ve tarayıcıyla görsel doğrulama henüz yapılmadı. İzole MySQL üzerinde iki hesapla HTTP akışları sınandı; ayrıntılar aşağıdadır.
+> **Doğrulama durumu:** Gerçek Cloudinary hesabıyla canlı upload/delivery ve bulut deployment henüz yapılmadı (harici kimlik bilgileri ve yetkilendirilmiş bulut ortamı bekleniyor). Tüm 12 V2 özelliği ve MVP akışları 64 backend testi, 7 frontend testi, izole MySQL 8.4 üzerinde 3 hesapla gerçek HTTP/CSRF testi, zamanlanmış cleanup testi ve Headless Google Chrome DOM doğrulamasıyla test edilmiştir.
 
-## Kaynak kodundaki özellikler
+## Özellikler
 
-- Session ve CSRF korumalı kayıt, giriş, çıkış, profil görüntüleme ve düzenleme.
-- İç içe public/private album'ler, album taşıma veya alt ağaçla soft deletion; fotoğraf yükleme, metadata düzenleme ve soft deletion.
-- Etiket ve kategori filtreleme, beğeniler, yorumlar ve kabul/red destekli iletişim istekleri.
-- `GET /portfolio/{username}` adresinde veritabanı modelinden render edilen Thymeleaf sayfası; React istemcisi ayrı bir geliştirme sunucusunda çalışır.
+### Korunan MVP özellikleri
+- Session cookie, BCrypt ve CSRF korumalı kayıt, giriş, çıkış, profil görüntüleme ve düzenleme.
+- Kayıt sırasında atomik master albüm oluşturma, iç içe public/private albümler, ata gizliliği kalıtımı, taşıma veya alt ağaçla soft deletion.
+- Kategori ve etiket filtreleme, beğeni, yorum, iletişim istekleri (bekliyor / kabul / red) ve `GET /portfolio/{username}` Thymeleaf SSR sayfası.
 
-Bu liste kodda bulunan işlevlerdir; tamamının canlı servislerle doğrulandığı anlamına gelmez.
+### PhotoGallery V2 özellikleri (12 özellik)
+1. **Çöp Kutusu ve Geri Yükleme:** Silinen albüm ve fotoğrafların listelenmesi, 10 günlük saklama süresi/kalan gün gösterimi, sahip-özel korumalı önizleme, bağımsız silinmiş alt kaynakların korunması, silinmiş albümdeki fotoğraf için aktif hedef albüm seçimi.
+2. **10 Gün Sonra Otomatik Kalıcı Silme:** `media_cleanup_jobs` tablosu üzerinde `PENDING → IN_PROGRESS → COMPLETED / RETRY / FAILED / CANCELLED` durum makinesi, `FOR UPDATE SKIP LOCKED` ile eşzamanlılık güvenliği, çökme sonrası kurtarma ve geri yükleme-temizlik yarış koruması.
+3. **Çoklu Fotoğraf Yükleme:** Sıralı kuyruk (`uploadQueue.js`), dosya başına bağımsız doğrulama ve durum takibi, yalnızca başarısız öğeleri yeniden deneme, en fazla 20 dosya / dosya başına 10 MB sınırı, DB hatasında kalıcı yetim asset telafi işi.
+4. **Sürükle-Bırak Yükleme:** Klavye erişilebilir drop-zone, canlı önizleme ve `URL.revokeObjectURL` bellek temizliği.
+5. **EXIF Fotoğraf Bilgileri:** `metadata-extractor` ile kamera/lens/ISO/diyafram/enstantane/odak/çözünürlük/yönelim çıkarımı; seri numaraları saklanmaz, gömülü GPS varsayılan olarak gizlidir, Cloudinary tesliminde `angle("exif")` + `flags("strip_profile")` uygulanır.
+6. **Koyu / Açık / Sistem Teması:** CSS değişkenleri, `localStorage` kalıcılığı, açılışta parlamayı (FOUC) önleyen inline script ve Thymeleaf `/portfolio/{username}` tema uyumu.
+7. **Takip Sistemi ve Takip Akışı:** Veritabanı kısıtlı takip/takipten çıkma, kendi kendini takip ve tekrar engeli, takipçi/takip edilen listeleri ve yalnızca herkese açık aktif içerikleri gösteren `/api/follows/feed`.
+8. **Kalıcı Bildirim Sistemi:** Takip, beğeni, yorum ve iletişim istekleri için MySQL tabanlı bildirimler, okunmamış sayacı, tekil/toplu okundu işaretleme ve okuma sırasında hedef görünürlük denetimi.
+9. **Favori Fotoğraf Koleksiyonları:** Orijinal sahipliği ve depolamayı kopyalamadan özel koleksiyonlar, hızlı "Favoriler" kaydı ve dinamik gizlilik/silinme filtrelemesi.
+10. **Harita Tabanlı Fotoğraf Keşfi:** Leaflet + OpenStreetMap karoları, açık kullanıcı onayıyla koordinat yayınlama (`location_published`), isteğe bağlı EXIF GPS önerisi, çakışan işaretçilerin ayrıştırılması ve sınırlı (`limit<=200`) harita sorgusu.
+11. **Profil Analitiği ve İstatistikler:** Herkese açık profil özetleri ile sahip-özel analitik paneli ayrımı, N+1 içermeyen SQL toplulaştırmaları, IP saklamadan günlük tekilleştirilmiş görüntülenme (`photo_views`), 30 günlük yükleme SVG grafiği.
+12. **Yönetim ve Moderasyon Paneli:** Veritabanı destekli `USER`/`ADMIN` RBAC, `SuspensionFilter` ile mevcut oturumun anında geçersiz kılınması, geri alınabilir fotoğraf/yorum gizleme, kategori yönetimi, zorunlu gerekçeli denetim kayıtları (`moderation_actions`) ve varsayılan şifresiz opt-in yönetici bootstrap mekanizması.
 
 ## Gereksinimler
 
-- JDK 21 ve Maven
-- Node.js `^20.19.0 || >=22.12.0` ve npm (Vite 8 gereksinimi; Node 21 desteklenmez)
-- MySQL 8 (şema MySQL 8.4 dump'ıdır)
-- Görüntü işlemleri için Cloudinary hesabı ve sunucu tarafı kimlik bilgileri
+- JDK 21 ve Maven 3.9+
+- Node.js `^20.19.0 || >=22.12.0` ve npm
+- MySQL 8.4 (veya 8.0+)
+- Canlı görüntü yükleme/teslimi için Cloudinary hesabı (`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`)
 
-## Veritabanı güvenliği ve kurulum
+## Veritabanı Kurulumu ve Migration Sırası
 
-`database/schema.sql`, `USE photo_gallery` ve `DROP TABLE IF EXISTS` içerir. **Mevcut veri içeren bir database üzerinde çalıştırmayın**. MySQL'in yeni ve izole bir test instance'ında önce boş bir `photo_gallery` database oluşturun, sonra dump'ı uygulayın. Aynı adlı bir database zaten varsa durun ve ayrı bir instance kullanın.
+`database/schema.sql`, `USE photo_gallery` ve `DROP TABLE IF EXISTS` içerir. **Mevcut veri içeren bir veritabanında asla çalıştırmayın.** Yeni ve izole bir veritabanı için:
 
 ```sh
-mysql -u root -p -e "CREATE DATABASE photo_gallery CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
-mysql -u root -p photo_gallery < database/schema.sql
-mysql -u root -p photo_gallery < database/seed_categories.sql
+mysql -u root -p -e "CREATE DATABASE photogallery_v2 CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
+sed 's/^USE photo_gallery;/-- isolated/' database/schema.sql | mysql -u root -p photogallery_v2
+mysql -u root -p photogallery_v2 < database/seed_categories.sql
+for f in database/migrations/V00*.sql; do
+  mysql -u root -p photogallery_v2 < "$f"
+done
 ```
 
-Uygulama için yetkileri yalnızca bu database ile sınırlı ayrı bir MySQL hesabı kullanın. Database erişim bilgilerini environment üzerinden sağlayın; gerçek değerleri Git'e eklemeyin. `spring.jpa.hibernate.ddl-auto=none` nedeniyle Hibernate şemayı oluşturmaz; migration varsa yalnızca talimatlarını ve hedefi kontrol ettikten sonra uygulayın.
+Mevcut bir MVP veritabanını yükseltirken yalnızca `database/migrations/V001__cleanup_jobs.sql` → `V006__analytics_views.sql` dosyalarını sırayla uygulayın; ayrıntılar [database/migrations/README.md](database/migrations/README.md) içindedir.
 
-`.env.example` dosyasını `.env` olarak kopyalayıp yerel değerlerle doldurun. Shell'de environment'a almak için, proje kökünde aşağıdaki komutları çalıştırın; `.env` dosyası shell sözdizimine uygun olmalıdır:
+## Yerel Çalıştırma ve Yönetici Bootstrap
 
-```sh
-cp .env.example .env
-# .env içindeki örnek değerleri kendi bilgilerinizle değiştirin
-set -a
-source .env
-set +a
-```
-
-`DATABASE_URL`, `DATABASE_USERNAME` ve `DATABASE_PASSWORD` MySQL için; `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` Cloudinary entegrasyonu için ayrılmıştır. Cloudinary dashboard'undan ürün ortamı cloud name ve API key/secret değerlerini alın, sadece sunucu ortamına girin. Gizli dosyayı, terminal çıktısını veya API secret'ı paylaşmayın. Spring Boot `.env` dosyasını otomatik okumaz; backend'i yukarıda environment ayarlanan shell'den başlatın.
-
-## Yerel çalıştırma
-
-Backend:
+Tek paketlenmiş JAR ile çalıştırma:
 
 ```sh
-cd backend
-mvn test
-mvn spring-boot:run
-```
-
-Frontend, ayrı terminalde:
-
-```sh
-cd frontend
-npm install
-npm test
-npm run dev
-```
-
-Vite geliştirme proxy'si `/api` ve `/portfolio` isteklerini `localhost:8080` backend'ine yönlendirir. Vite tarafından yazdırılan yerel URL'yi kullanın; Thymeleaf örneği `http://localhost:8080/portfolio/<username>` adresindedir. Tek JAR üretmek için önce frontend'i, ardından backend'i derleyin:
-
-```sh
-cd frontend && npm ci && npm run build
+cd frontend && npm ci && npm test && npm run build
 cd ../backend && mvn clean package
+DATABASE_URL="jdbc:mysql://127.0.0.1:3306/photogallery_v2?serverTimezone=UTC" \
+DATABASE_USERNAME="photo_gallery" \
+DATABASE_PASSWORD="<parola>" \
 java -jar target/backend-0.0.1-SNAPSHOT.jar
 ```
 
-Maven mevcut `frontend/dist` içeriğini JAR içindeki `static` dizinine kopyalar. React, API ve Thymeleaf aynı origin altında sunulur. `dist` yoksa backend yine derlenebilir ama React içeriği JAR'da bulunmaz.
+İlk yönetici hesabını güvenli şekilde oluşturmak veya mevcut kullanıcıyı yükseltmek için (hiçbir varsayılan parola yoktur):
 
-## Doğrulama ve bilinen sınırlar
+```sh
+# Mevcut kullanıcıyı yönetici yapma:
+PHOTOGALLERY_ADMIN_BOOTSTRAP_USERNAME="omer" \
+PHOTOGALLERY_ADMIN_BOOTSTRAP_MODE="promote" \
+java -jar backend/target/backend-0.0.1-SNAPSHOT.jar
 
-2026-12-06 tarihinde Java 21 üzerinde `mvn test` ile 14 test, Node 24.8.0 üzerinde `npm test` ve `npm run build` başarılı oldu. MySQL 8.4'ün ayrı, geçici instance'ında iki hesapla kayıt, giriş/çıkış, duplicate kayıt, master albüm, yetki, private ata ve cycle, albüm silme, sosyal işlemler, arama/etiket ve gerçek DB verisiyle Thymeleaf HTML HTTP üzerinden sınandı. Fotoğraf metadata'sı için yalnız bu test veritabanına sentetik Cloudinary ID eklendi; bu bir canlı upload testi değildir. Paketlenmiş JAR'da `/explore` ve `/api/categories` kontrol edildi.
+# Veya en az 12 karakterli güçlü parola ile yeni yönetici oluşturma:
+PHOTOGALLERY_ADMIN_BOOTSTRAP_USERNAME="admin_user" \
+PHOTOGALLERY_ADMIN_BOOTSTRAP_MODE="create" \
+PHOTOGALLERY_ADMIN_BOOTSTRAP_EMAIL="admin@example.com" \
+PHOTOGALLERY_ADMIN_BOOTSTRAP_PASSWORD="<en-az-12-karakter>" \
+java -jar backend/target/backend-0.0.1-SNAPSHOT.jar
+```
 
-- Fotoğraf yüklemeleri Cloudinary `authenticated` türündedir; uygulama erişim kontrolü sonrasında sunucu imzalı URL'den görseli alıp istemciye aktarır. Hesapla canlı upload, transformation ve delivery doğrulanmalıdır.
-- Fotoğraf ve album silme soft deletion uygular. Geri yükleme ve yaklaşık on gün sonra kalıcı Cloudinary silme için tamamlanmış bir zamanlayıcı yoktur; uzak dosyalar korunur. Upload sonrası database hatasında uzak dosyayı silme denenir; bu telafi de başarısız olursa log kaydı dışında kalıcı yeniden deneme yoktur.
-- Photo arama/sayfalama şu anda eşleşmeleri bellekte filtreler; büyük veri hacimleri için veritabanı seviyesinde pagination gerekir.
-- Private bir albümün doğrudan fotoğraflarını public parent'a taşıyarak silmek 409 döndürür; fotoğrafları önce private bir albüme taşıyın. Alt albümler gerekirse private yapılır.
-- Canlı deployment, harici erişim, gerçek Cloudinary ve tarayıcı üzerinden ana akışlar ayrıca doğrulanmalıdır. Browser automation host'u bu oturumda kullanılamadı.
+Geliştirme modunda backend (`cd backend && mvn spring-boot:run`) ve frontend (`cd frontend && npm run dev`) ayrı terminallerde çalıştırılabilir.
 
 ## Belgeler
 
-- [Mimari ve veritabanı diyagramı](docs/ARCHITECTURE.md)
-- [API](docs/API.md)
-- [Deployment](docs/DEPLOYMENT.md)
-- [Demo planı](docs/DEMO_GUIDE.md)
-- [Türkçe sözlü sınav rehberi](docs/ORAL_EXAM_GUIDE.md)
-
-React tarayıcıda çalışır ve API aracılığıyla veri alır; Thymeleaf ise MVC modelindeki verileri sunucuda HTML'e dönüştürür. Gerçek Thymeleaf route'unun kullanılabilirliği ve kapsamı için API belgesine bakın.
+- [Mimari ve V2 ER diyagramı](docs/ARCHITECTURE.md)
+- [HTTP API referansı (MVP + V2)](docs/API.md)
+- [Deployment ve üretim güvenliği](docs/DEPLOYMENT.md)
+- [10 dakikalık demo planı](docs/DEMO_GUIDE.md)
+- [Türkçe sözlü sınav rehberi (MVP + V2)](docs/ORAL_EXAM_GUIDE.md)
+- [Veritabanı migration rehberi](database/migrations/README.md)

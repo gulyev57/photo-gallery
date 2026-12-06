@@ -1,14 +1,50 @@
-# Deployment rehberi
+# Deployment ve Üretim Rehberi (PhotoGallery V2)
 
-Bu proje için erişilebilir bir deployment URL'si henüz doğrulanmış değildir. Bulut sağlayıcısında kaynak oluşturulması veya herkese açık hale getirilmesi ayrıca kullanıcının yetkilendirmesine ve gerekli altyapıya bağlıdır.
+> **Durum:** Canlı bulut deployment ve gerçek Cloudinary doğrulaması yetkilendirilmiş bulut altyapısı ve kimlik bilgileri sağlandığında tamamlanacaktır. Yerel paketleme, izole MySQL migration ve HTTP doğrulamaları hazırdır.
 
-## Hazırlık
+## 1. Gerekli Environment Değişkenleri
 
-1. Java 21 çalıştırabilen bir ortam, MySQL 8 ve Cloudinary hesabı hazırlayın. Üretim veritabanını internete gereksiz yere açmayın; sadece uygulamaya gerekli yetkileri verin ve yedekleme planlayın.
-2. Ayrı, boş bir veritabanı kullanın. [`database/schema.sql`](../database/schema.sql) `USE photo_gallery` ve `DROP TABLE` içerir. Var olan veri içeren bir database üzerinde kesinlikle çalıştırmayın. Önce hedef sunucu ve database adını doğrulayın; ayrıca gerekli migration'ları inceleyin.
-3. `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` değerlerini sağlayıcının secret yönetimi veya environment variable mekanizması ile sunucuya verin. API secret'ı frontend build değişkenlerine, repository'ye veya loglara koymayın. Geçerli değişken adları ve başlatma komutları için [README](../README.md) ve backend config dosyasına bakın.
-4. Önce `cd frontend && npm ci && npm run build`, sonra `cd ../backend && mvn clean package` çalıştırın. Maven mevcut frontend build'ini JAR'a kopyalar. `java -jar backend/target/backend-0.0.1-SNAPSHOT.jar` ile başlatın.
-5. HTTPS reverse proxy'sini uygulamaya yönlendirin. React, `/api/` ve `/portfolio/` aynı origin üzerinden sunulur; bilinen React yolları `FrontendController` ile index'e iletilir. TLS, secure session cookie (`SERVER_SERVLET_SESSION_COOKIE_SECURE=true`), firewall ve database ağ erişimini sağlayıcıya göre kurup doğrulayın.
-6. HTTPS üzerinden ana sayfayı, `GET /api/users`, login/logout akışını, `/portfolio/<username>` ve bir Cloudinary upload/delivery işlemini gerçek kimlik bilgileriyle doğrulayın. Gizli albümleri ikinci bir hesapla sınayın. Servis loglarını secret sızdırmadan inceleyin. Özel bir health endpoint'i tanımlı değildir; `GET /api/users` veritabanına bağlı bir uygulama kontrolüdür, altyapının tüm bağımlılıklarını kapsamlı şekilde doğrulamaz.
+| Değişken | Zorunluluk | Açıklama |
+| --- | --- | --- |
+| `DATABASE_URL` | Zorunlu | Örn. `jdbc:mysql://<host>:3306/<db>?serverTimezone=UTC` |
+| `DATABASE_USERNAME` | Zorunlu | Yalnızca ilgili veritabanına yetkili MySQL kullanıcısı |
+| `DATABASE_PASSWORD` | Zorunlu | Güçlü veritabanı parolası |
+| `CLOUDINARY_CLOUD_NAME` | Canlı medya için zorunlu | Cloudinary cloud adı |
+| `CLOUDINARY_API_KEY` | Canlı medya için zorunlu | Cloudinary API key |
+| `CLOUDINARY_API_SECRET` | Canlı medya için zorunlu | Yalnızca sunucu ortamında tutulur, istemciye verilmez |
+| `PHOTOGALLERY_CLEANUP_ENABLED` | Opsiyonel (`true`) | 10 günlük kalıcı temizlik zamanlayıcısını açar/kapatır |
+| `PHOTOGALLERY_CLEANUP_RETENTION_DAYS` | Opsiyonel (`10`) | Çöp kutusu saklama süresi (gün) |
+| `PHOTOGALLERY_CLEANUP_FIXED_DELAY_MS` | Opsiyonel (`300000`) | Temizlik döngü aralığı (ms) |
+| `PHOTOGALLERY_ADMIN_BOOTSTRAP_USERNAME` | İlk kurulumda opsiyonel | Yönetici bootstrap kullanıcı adı (boşsa çalışmaz) |
+| `PHOTOGALLERY_ADMIN_BOOTSTRAP_MODE` | Opsiyonel (`promote`) | `promote` (mevcut kullanıcı) veya `create` (yeni hesap) |
+| `PHOTOGALLERY_ADMIN_BOOTSTRAP_EMAIL` | `create` modunda zorunlu | Yeni yönetici e-postası |
+| `PHOTOGALLERY_ADMIN_BOOTSTRAP_PASSWORD` | `create` modunda zorunlu | En az 12 karakterli güçlü parola (varsayılan şifre yok) |
+| `SERVER_SERVLET_SESSION_COOKIE_SECURE` | Üretim HTTPS'de `true` | Oturum çerezini yalnızca HTTPS üzerinden iletir |
 
-Üretim adresi ancak bu kontrollerin sonucu gözlemlendikten sonra belgelenmelidir. Testler ve canlı Cloudinary doğrulaması gerçekleştirilmediyse başarıyla çalıştıkları varsayılmamalıdır.
+## 2. Veritabanı Migration Prosedürü
+
+1. Yeni kurulumda boş bir MySQL 8 veritabanı oluşturun, `database/schema.sql` içindeki `USE photo_gallery;` satırını hedef veritabanınıza uyarlayarak uygulayın (`DROP TABLE` içerdiği için veri olan DB'de asla çalıştırmayın).
+2. `database/seed_categories.sql` ile başlangıç kategorilerini yükleyin.
+3. `database/migrations/V001__cleanup_jobs.sql` → `V006__analytics_views.sql` dosyalarını sırayla uygulayın.
+4. Mevcut MVP veritabanından V2'ye geçerken yalnızca `V001..V006` dosyalarını uygulayın; mevcut veriler korunur.
+
+## 3. Derleme ve Çalıştırma
+
+```sh
+cd frontend && npm ci && npm test && npm run build
+cd ../backend && mvn clean package
+java -jar target/backend-0.0.1-SNAPSHOT.jar
+```
+
+## 4. Harita Karo Sağlayıcısı (Map Tiles) Notu
+
+Uygulama varsayılan olarak Leaflet ile OpenStreetMap standart karolarını (`https://tile.openstreetmap.org/{z}/{x}/{y}.png`) ve zorunlu `© OpenStreetMap contributors` atfını kullanır. OpenStreetMap kullanım politikası sınırsız üretim trafiğine izin vermez; yüksek trafikli canlı ortamda ücretli/özel bir karo sağlayıcısına (MapTiler, Stadia, self-hosted OpenMapTiles vb.) geçilmesi gerekir.
+
+## 5. Başlatma Sonrası Sağlık ve Güvenlik Kontrolleri
+
+1. `GET /api/categories` → `200` (MySQL bağlantısı ve kategori tablosu doğrulaması).
+2. `GET /`, `/explore`, `/map` → `200` (paketlenmiş React + Leaflet).
+3. `GET /portfolio/<username>` → `200` (Thymeleaf SSR).
+4. `GET /api/admin/dashboard` anonim → `401`, normal kullanıcı → `403`, yönetici → `200`.
+5. Yönetici bootstrap işlemi tamamlandıktan sonra `PHOTOGALLERY_ADMIN_BOOTSTRAP_*` değişkenlerini üretim ortamından kaldırın.
+6. Gerçek Cloudinary kimlik bilgileriyle 2 ayrı kullanıcı hesabında yükleme, dönüşümlü teslim ve özel albüm gizliliği doğrulaması yapın.

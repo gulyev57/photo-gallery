@@ -1,10 +1,12 @@
-# Mimari ve veri modeli
+# Mimari ve Veri Modeli (PhotoGallery V2)
 
-> Bu belge kaynak kodla birlikte değerlendirilmelidir. Bir şema sütununun bulunması, onu kullanan işlevin tamamlandığını veya doğrulandığını tek başına göstermez.
+PhotoGallery V2, mevcut **modüler monolit** Spring Boot + MySQL + React + Thymeleaf mimarisini koruyarak 12 yeni özelliği açık sınırlar, ilişkisel kısıtlar ve sunucu tarafı yetki kurallarıyla entegre eder.
 
-## Veritabanı
+## Veritabanı Şeması (18 Tablo)
 
-`database/schema.sql` MySQL 8.4 ile oluşturulmuş bir şema dökümüdür. Dosyada `DROP TABLE IF EXISTS` ve `USE photo_gallery` vardır: **mevcut verileri içeren bir veritabanında çalıştırmayın**. `users` → `albums` → `photos` ana ilişkiyi oluşturur. Fotoğraflar isteğe bağlı kategoriye ve çok sayıda etikete bağlanır. Beğeni ve yorumlar kullanıcı ve fotoğrafa; iletişim istekleri iki kullanıcıya bağlıdır.
+- **MVP çekirdek tabloları (9):** `users`, `albums`, `photos`, `categories`, `tags`, `photo_tags`, `likes`, `comments`, `contact_requests`.
+- **V2 migration tabloları (9):** `media_cleanup_jobs` (`V001`), `follows`, `collections`, `collection_photos` (`V002`), `user_security`, `moderation_actions` (`V003`), `notifications` (`V004`), `photo_exif` (`V005`), `photo_views` (`V006`).
+- **Ek sütunlar:** `photos.moderation_hidden`, `comments.moderation_hidden` (`V003`); `photos.latitude`, `photos.longitude`, `photos.location_published` (`V005`).
 
 ```mermaid
 erDiagram
@@ -20,48 +22,60 @@ erDiagram
     photos ||--o{ comments : receives
     users ||--o{ contact_requests : sends
     users ||--o{ contact_requests : receives
+    photos ||--o| photo_exif : has_exif
+    photos ||--o{ photo_views : viewed_in
+    photos o|--o| media_cleanup_jobs : cleanup_job
+    users ||--o{ follows : follows
+    users ||--o{ collections : curates
+    collections ||--o{ collection_photos : references
+    photos ||--o{ collection_photos : saved_in
+    users ||--o{ notifications : receives
+    users ||--o| user_security : role_and_status
+    users ||--o{ moderation_actions : audits
 ```
 
-Önemli kısıtlar:
-
-- `users.username`, `users.email`, kategori adı, etiket değeri ve Cloudinary public ID benzersizdir.
-- `albums` içinde `(parent_album_id, user_id)` foreign key, parent ile child sahibinin aynı olmasını zorlar. Master album'ün parent'ı null; diğerlerininki dolu olmalıdır. Üretilmiş `master_owner_id` ve unique constraint en fazla bir master album'e izin verir; her kullanıcıda en az bir tane bulunduğunu tek başına garanti etmez.
-- `likes` ve `photo_tags` composite primary key kullanır; aynı çiftin yinelenmesini veritabanı engeller.
-- `photos.album_id` zorunludur; category silindiğinde ilişkili alan `NULL` olur. `contact_requests` kendine istek gönderilmesini engeller ve status değerini 0, 1 veya 2 ile sınırlar.
-- `albums.deleted_at`, `albums.effective_deleted` ve `photos.deleted_at` soft deletion için alanlardır. DDL tek başına alt kaynakların filtrelenmesini veya zamanlanmış temizliği gerçekleştirmez.
-
-## Katmanların sorumlulukları
-
-Spring MVC controller HTTP isteği ve yanıtından; service iş kurallarından ve transaction sınırından; Spring Data repository kalıcılık işlemlerinden sorumludur. Entity ilişkisel veriyi, DTO ise dışarıya açılan veya istemciden kabul edilen veriyi tanımlar. Parola hash'i ve e-posta gibi alanların bir entity içinde bulunması, public API'de yayımlanabilecekleri anlamına gelmez. Uygulanan katmanlar ve route'lar için [API.md](API.md) ve kaynak kodu inceleyin.
-
-React istemcisi tarayıcıda JavaScript çalıştırarak API'den veri alır. Thymeleaf ise Spring MVC'nin modeline koyduğu veriyi sunucuda HTML'e dönüştürür. Bu iki yaklaşımın aynı projede bulunması, bir statik HTML dosyasının server-side rendering olduğu anlamına gelmez.
-
-### Sosyal işlemler
-
-`social/SocialController` yorum, beğeni, iletişim isteği ve kategori/etiket listeleme HTTP uçlarını `SocialService`'e aktarır. Sosyal katman, mevcut composite-key tablolarında işlem için JPA yerine parametreli SQL ve Spring `JdbcTemplate` kullanır. `SocialService.requireVisiblePhoto`, fotoğraf ve album atalarını denetleyerek silinmiş veya yetkisiz özel içeriği reddetmeyi amaçlar. `@Transactional` sosyal mutation'ları kapsar. Bu tasarımın runtime davranışı ve başka endpoint'lerle tutarlılığı test edilmelidir.
-
-### Kimlik doğrulama
-
-`config/SecurityConfig`, Spring Security ve BCrypt encoder kurar. `controller/AuthController`, kayıt, giriş, mevcut kullanıcı ve CSRF token uçlarını tanımlar. `service/RegistrationService.register`, kullanıcı ile master album'ü tek transaction'da kaydeder. Login sonrasında Spring Security context HTTP session'a kaydedilir; mevcut session varsa session ID değiştirilir. Logout Spring Security tarafından yönetilir. `frontend/src/api.js`, mutasyon öncesi CSRF token alıp tanımlanan header'da gönderir. Bu açıklama kaynak kodu davranışını anlatır; gerçek kullanıcı ve veritabanıyla doğrulama ayrıca yapılmalıdır.
-
-## Uygulama akışı
+## Uygulama Mimarisi
 
 ```mermaid
 flowchart LR
-    Browser[Tarayıcı] --> React[React / Vite]
-    Browser --> MVC[Spring MVC + Thymeleaf]
-    React --> API[Spring REST controllers]
-    API --> Services[Service ve erişim kuralları]
-    MVC --> JPA
-    Services --> JPA[Spring Data JPA]
-    Services --> JDBC[JdbcTemplate]
-    JPA --> DB[(MySQL)]
+    Browser[Tarayıcı] --> SPA["React 18 / Vite / Leaflet SPA"]
+    Browser --> SSR["Thymeleaf SSR (/portfolio/{username})"]
+    SPA --> Sec["Spring Security + CSRF + SuspensionFilter"]
+    SSR --> Sec
+    Sec --> Ctrl["REST & MVC Controllers"]
+    Ctrl --> Svc["Domain Services (Album, Photo, Trash, Cleanup, Exif, Social, Notifications, Map, Analytics, Admin)"]
+    Svc --> JPA["Spring Data JPA"]
+    Svc --> JDBC["Parameterized JdbcTemplate + Recursive CTE"]
+    JPA --> DB[(MySQL 8.4)]
     JDBC --> DB
-    Services --> Cloud[Cloudinary API]
+    Svc --> Cloud["Cloudinary Authenticated API"]
+    Sched["@Scheduled CleanupScheduler"] --> Svc
 ```
 
-`AlbumController` ve `AlbumService`, album CRUD ve hierarchy kurallarını; `PhotoController` ve `PhotoService`, fotoğraf metadata'sı, upload, etiketler ve filtrelemeyi yönetir. `AlbumAccess` her album için silinmişlik ve gerektiğinde tüm ataların gizliliğini kontrol eder. `PhotoRepository`, `AlbumRepository` ve `UserRepository` JPA üzerinden erişir; etiket, beğeni ve sosyal işlemlerin bir bölümü parametreli `JdbcTemplate` sorgularını kullanır. Fotoğraf listeleme şimdilik veritabanından tüm silinmemiş kayıtları alıp filtreleme ve pagination'ı bellekte yapar; büyük veri setleri için uygun değildir.
+## Kritik Mimari Kararlar
 
-`CloudinaryService` yüklemeyi sunucu tarafında `authenticated` delivery türüyle yapar. `PhotoController` image endpoint'i önce `PhotoService.publicId` ile görünürlüğü kontrol eder; sonra sunucu imzalı dönüşüm URL'sinden görseli getirip istemciye döndürür. 600 ve 1600 piksel `limit` dönüşümleri kullanılır. Bu kontrolün doğru yapılandırılmış Cloudinary hesabında gerçekten kısıtlı delivery sağladığı canlı olarak henüz doğrulanmadı. Upload başarılı olup DB transaction başarısız olursa silme denenir; telafi silmesinin hata vermesi durumunda log dışında kalıcı tekrar mekanizması yoktur. Soft-delete edilen asset'ler için restore arayüzü veya on günlük otomatik kalıcı cleanup yoktur.
+### 1. Doğrudan Silme vs Kalıtılan (Effective) Silme
+- `AlbumService.delete(..., "recursive")` yalnızca kök silinen albümün `deleted_at` zaman damgasını yazar; alt albümlerde yalnızca `effective_deleted = true` işaretler ve önceden bağımsız silinmiş alt kaynakların `deleted_at` değerini **ezmez**.
+- `TrashService.restoreAlbum` geri yükleme sırasında ağaçta yalnızca `deleted_at IS NULL` olan alt düğümlerin `effective_deleted` bayrağını temizler; bağımsız silinmiş alt albüm ve fotoğraflar çöp kutusunda kalır.
 
-`PortfolioPageController` kullanıcı ve public album listesini model olarak `templates/portfolio.html` içine gönderir. Thymeleaf `th:text` ile verileri HTML'e işler ve escape eder. React `frontend/src/main.jsx` içindeki route'larla tarayıcıda render eder; `frontend/src/api.js` isteklerde aynı origin session ve CSRF token kullanır. Vite development proxy `/api` ve `/portfolio` isteklerini backend'e iletir. Production build önce Vite ile üretilirse Maven çıktıyı Spring Boot JAR içine kopyalar; `FrontendController` bilinen React route'larını index'e yönlendirir. HTTPS reverse proxy önerilir; hazır ve doğrulanmış hosting altyapısı mevcut değildir.
+### 2. MySQL – Cloudinary Dağıtık Tutarlılığı ve Kalıcı Temizlik
+- MySQL transaction'ı dış HTTP çağrısını (Cloudinary `destroy`) atomik olarak kapsayamaz.
+- `MediaCleanupService`, `media_cleanup_jobs` üzerinde kalıcı durum makinesi yürütür:
+  1. Süresi dolan (varsayılan 10 gün) fotoğraflar `PENDING` olarak kuyruğa alınır.
+  2. İşçi, kısa bir transaction içinde `SELECT ... FOR UPDATE SKIP LOCKED` ile işi `IN_PROGRESS` olarak sahiplenir ve commit eder.
+  3. Bu aşamadan sonra `TrashService` geri yüklemeyi `409 Conflict` ile reddeder (geri yükleme-temizlik yarış koruması).
+  4. DB transaction'ı dışında `CloudinaryService.destroyWithResult` çağrılır; yalnızca `"ok"` veya `"not found"` yanıtında `photos` satırı kalıcı olarak silinip iş `COMPLETED` yapılır.
+  5. Kimlik bilgileri eksik veya ağ hatası varsa iş üstel geri çekilmeyle `RETRY` (veya `maxAttempts` sonrası `FAILED`) olur; DB kaydı silinmez.
+  6. Çökme sonrası `IN_PROGRESS` kalan işler `recoverStaleClaims()` ile otomatik kurtarılır.
+  7. Yeni yüklemede DB kaydı başarısız olup anlık Cloudinary telafisi de hata verirse `enqueueOrphanAsset` ile kalıcı yetim temizlik işi açılır.
+
+### 3. Güvenlik, Matcher Sıralaması ve Oturum Askıya Alma
+- `SecurityConfig`, kısıtlı kuralları (`/api/admin/**` → `ADMIN`; `/api/trash/**`, `/api/notifications/**`, `/api/collections/**`, `/api/analytics/**`, `/api/follows/feed`, `/api/auth/me`, `/api/contacts/**` → `authenticated()`) genel `GET /**` izninden **önce** tanımlar.
+- `AccountStatusService`, `user_security` tablosundan güncel rol ve askı durumunu okur.
+- `SuspensionFilter`, `AnonymousAuthenticationFilter` sonrasına yerleştirilir: askıya alınan kullanıcının mevcut oturumu bir sonraki ilk istekte geçersiz kılınır ve `403 Account suspended` döner.
+
+### 4. EXIF Gizliliği, Harita Onayı ve Analitik Ayrımı
+- `ExifExtractionService`, yalnızca beyaz listedeki fotoğrafçılık alanlarını çıkarır (seri numarası/kişisel cihaz kimliği saklanmaz). Gömülü GPS verisi yalnızca `photo_exif.gps_latitude/longitude` alanlarında tutulur ve yalnız fotoğraf sahibine düzenleme ekranında öneri olarak sunulur.
+- `CloudinaryService.transform`, teslim edilen görsellerde `angle("exif")` ve `flags("strip_profile")` uygular.
+- Harita keşfi (`MapService`) yalnızca `location_published = 1`, silinmemiş, moderasyonda gizlenmemiş, askıya alınmamış sahibe ait ve gizli atası olmayan (`WITH RECURSIVE hidden_albums`) fotoğrafları döndürür.
+- `AnalyticsService`, herkese açık istatistikler (`hidden_albums` dışlar) ile sahip-özel analitiği (`deleted_albums` dışlar, özel albümleri sahibe gösterir) kesin biçimde ayırır. `photo_views` IP adresi saklamaz; kullanıcı ID veya SHA-256 oturum özetiyle günde bir kez sayım yapar.

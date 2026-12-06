@@ -1,84 +1,88 @@
-# HTTP API
+# HTTP API Referansı (MVP + V2)
 
-Bu belge uygulanan route'ları açıklar. İzole MySQL üzerinde doğrulanan HTTP akışları ve henüz doğrulanmamış Cloudinary işlemleri için [README](../README.md) bölümüne bakın.
+Tüm state-changing istekler (`POST`, `PUT`, `PATCH`, `DELETE`) aynı origin oturum çereziyle birlikte `GET /api/csrf` üzerinden alınan CSRF token header'ını gerektirir.
 
-## Mevcut örnek controller
+## 1. Kimlik Doğrulama ve Profil
 
-| Metot ve yol | Girdi | Yanıt |
+| Metot ve Yol | Yetki | Açıklama |
 | --- | --- | --- |
-| `GET /hello` | Yok | `{ "message": "Hello, Photo Gallery!", "success": true }` |
-| `GET /hello/{name}` | Path'te `name` | `message`, `success` |
-| `GET /greet?name=...` | Opsiyonel `name`; varsayılan `Guest` | `message`, `success` |
-| `POST /greet` | JSON `{ "name": "..." }` | `message`, `success` |
-| `GET /users/count` | Yok | Kullanıcı sayısı; MySQL bağlantısı gerektirir. |
+| `GET /api/csrf` | Herkese açık | `{token, headerName}` döner. |
+| `POST /api/auth/register` | Herkese açık | Kullanıcı + master albüm oluşturur (201). Rol her zaman `USER`. |
+| `POST /api/auth/login` | Herkese açık | Oturum açar; `{id, username, email, bio, profileImageUrl, role}`. Askıdaki hesap 403. |
+| `GET /api/auth/me` | Oturum | Güncel oturum kullanıcısı ve rolü (`USER` / `ADMIN`). |
+| `POST /api/auth/logout` | Oturum | Oturumu kapatır (204). |
+| `GET /api/users` | Herkese açık | Herkese açık fotoğrafçı listesi (e-posta içermez). |
+| `GET /api/users/{username}` | Herkese açık | Herkese açık profil DTO'su. |
+| `PUT /api/users/me` | Oturum | Profili günceller (username değişirse oturum yenilenir). |
+| `GET /portfolio/{username}` | Herkese açık | **Thymeleaf SSR** portfolyo HTML sayfası (yalnız public albümler). |
 
+## 2. Albümler ve Fotoğraflar (EXIF + Konum Dahil)
 
-## Sosyal işlemler ve sınıflandırma
+| Metot ve Yol | Yetki | Açıklama |
+| --- | --- | --- |
+| `GET /api/albums?username=&parentId=` | Görünürlük | Görünür albüm listesi. |
+| `GET /api/albums/{id}` | Görünürlük | Albüm detayı. |
+| `POST /api/albums` | Oturum | Yeni albüm oluşturur (201). |
+| `PUT /api/albums/{id}` | Sahip | Albüm güncelleme (döngü ve master taşıma korumalı). |
+| `DELETE /api/albums/{id}?mode=move\|recursive` | Sahip | Soft delete; `recursive` bağımsız silinmiş alt zaman damgalarını korur. |
+| `GET /api/photos?search=&category=&tag=&albumId=&page=0&size=20` | Görünürlük | Filtreli ve sayfalı galeri. |
+| `GET /api/photos/{id}` | Görünürlük | Fotoğraf detayı + `exif` + yayınlı koordinatlar (sahibe ayrıca `exifGpsSuggestion`). |
+| `POST /api/photos` | Oturum + Sahip | Multipart yükleme (`file`, `title`, `albumId`, opsiyonel `description`, `location`, `categoryId`, `tags`, `latitude`, `longitude`, `locationPublished`). EXIF çıkarımı yapar. |
+| `PUT /api/photos/{id}` | Sahip | Metadata, koordinat ve `locationPublished` güncelleme. |
+| `DELETE /api/photos/{id}` | Sahip | Fotoğrafı çöp kutusuna taşır (204). |
+| `GET /api/photos/{id}/image?size=full\|thumb` | Görünürlük | İmzalı Cloudinary teslimi (profil/EXIF soyulmuş ve yönelim düzeltilmiş). |
 
-Bu bölüm `SocialController` ve `SocialService` kaynaklarından çıkarılmıştır; çalıştırma sonucu değildir. Fotoğraf işlemleri görünürlük kontrolü yapar. Mutasyonlar ve iletişim istekleri kimlik doğrulaması gerektirir; CSRF yapılandırması için security katmanına bakın.
+## 3. Çöp Kutusu ve Geri Yükleme (Feature 1 & 2)
 
-| Metot ve yol | İstek / yanıt |
-| --- | --- |
-| `GET /api/photos/{id}/comments` | Görülebilen fotoğrafın yorum listesi: `id`, `photoId`, `userId`, `username`, `content`, `createdAt`, `updatedAt`. |
-| `POST /api/photos/{id}/comments` | `{ "content": "..." }`; 201. |
-| `PUT /api/comments/{id}` | `{ "content": "..." }`; yalnız yorum sahibi, 204. |
-| `DELETE /api/comments/{id}` | Yalnız yorum sahibi, 204. |
-| `POST /api/photos/{id}/like` | Beğen, 204; tekrarında 409. |
-| `DELETE /api/photos/{id}/like` | Beğeniyi kaldır, 204. |
-| `GET /api/contacts/incoming` | Giriş yapan kullanıcıya gelen istekler. |
-| `GET /api/contacts/outgoing` | Giriş yapan kullanıcının gönderdiği istekler. |
-| `POST /api/contacts` | `{ "requesteeId": 1, "message": "..." }`; 201. Kendine istek 400. |
-| `PATCH /api/contacts/{id}` | `{ "status": 1 }` kabul veya `{ "status": 2 }` ret; yalnız alıcı, 204. Yanıtlanmış isteğe tekrar yanıt 409. |
-| `GET /api/categories` | `{id,name}` listesi. |
-| `GET /api/tags` | `{id,tag}` listesi. |
+| Metot ve Yol | Yetki | Açıklama |
+| --- | --- | --- |
+| `GET /api/trash` | Oturum (Sahip) | Silinen albümler ve fotoğraflar (`deletedAt`, `expectedPermanentDeletionAt`, `daysRemaining`, `purgeLocked`, `retentionDays`). |
+| `POST /api/trash/albums/{id}/restore` | Sahip | Silinen albümü geri yükler; üst albüm silinmişse veya temizlik başlamışsa 409. |
+| `POST /api/trash/photos/{id}/restore?destinationAlbumId=` | Sahip | Silinen fotoğrafı orijinal veya seçili aktif albüme geri yükler; temizlik başlamışsa 409. |
+| `GET /api/trash/photos/{id}/image?size=thumb\|full` | Sahip | Çöp kutusundaki fotoğraf için sahip-özel korumalı önizleme. |
 
-Contact kaydında `id`, `requesterId`, `requesterUsername`, `requesteeId`, `requesteeUsername`, `message`, `status`, `createdAt`, `updatedAt` döner. Status `0` bekliyor, `1` kabul edildi, `2` reddedildi anlamındadır. Yorum içeriği 1–250, iletişim mesajı 1–5000 karakter olmalıdır.
+## 4. Sosyal, Takip, Bildirimler ve Koleksiyonlar (Feature 7, 8, 9)
 
-## Kimlik doğrulama
+| Metot ve Yol | Yetki | Açıklama |
+| --- | --- | --- |
+| `POST /api/photos/{id}/like` / `DELETE .../like` | Oturum | Beğen / beğeniyi kaldır (beğenide bildirim üretir). |
+| `GET /api/photos/{id}/comments` / `POST` / `PUT /api/comments/{id}` / `DELETE` | Görünürlük / Sahip | Moderasyonda gizlenmemiş yorumlar; yeni yorumda bildirim. |
+| `GET /api/contacts/incoming\|outgoing` / `POST /api/contacts` / `PATCH /api/contacts/{id}` | Oturum | İletişim istekleri; gönderim/kabul/red bildirim üretir. |
+| `GET /api/follows/{username}` | Herkese açık | `{followers, following, followed}`. |
+| `GET /api/follows/{username}/followers\|following?page=0` | Herkese açık | Sayfalı takipçi / takip edilen listesi. |
+| `POST /api/follows/{username}` / `DELETE` | Oturum | Takip et (400 self, 409 duplicate) / takipten çık. |
+| `GET /api/follows/feed?page=0&size=20` | Oturum | Takip edilen aktif kullanıcıların herkese açık fotoğrafları. |
+| `GET /api/notifications?page=0` | Oturum | Sayfalı bildirimler (erişilemeyen hedeflerin ID/URL'i gizlenir). |
+| `GET /api/notifications/unread-count` | Oturum | `{unread}`. |
+| `POST /api/notifications/{id}/read` | Sahip | Tekil bildirimi okundu işaretle (204). |
+| `POST /api/notifications/read-all` | Oturum | Tüm bildirimleri okundu işaretle (204). |
+| `GET /api/collections` / `POST /api/collections` | Oturum | Özel koleksiyonları listele / oluştur. |
+| `POST /api/collections/favorites` | Oturum | Varsayılan `Favorites` koleksiyonunu al/oluştur. |
+| `PUT /api/collections/{id}` / `DELETE /api/collections/{id}` | Sahip | Koleksiyonu yeniden adlandır / sil (orijinal fotoğraflar silinmez). |
+| `GET /api/collections/{id}/photos?page=0` | Sahip | Koleksiyondaki hâlen görünür fotoğraf ID'leri. |
+| `GET /api/collections/{id}/items?page=0` | Sahip | Koleksiyondaki hâlen görünür fotoğrafların özet DTO'ları. |
+| `GET /api/collections/photo/{photoId}` | Oturum | Fotoğrafın kayıtlı olduğu kullanıcı koleksiyon ID'leri. |
+| `POST /api/collections/{id}/photos/{photoId}` / `DELETE` | Sahip | Koleksiyona fotoğraf ekle (409 duplicate) / çıkar. |
 
-Kaynak: `AuthController` ve `SecurityConfig`. Session cookie ve CSRF koruması kullanılır. State-changing çağrılardan önce `GET /api/csrf` yanıtındaki `headerName` ve `token` ile belirtilen HTTP header'ı gönderin; cookie'yi aynı oturumda koruyun. `frontend/src/api.js` bu akışı gerçekleştirir. Auth sonucu ve CSRF yaşam döngüsü entegrasyon testiyle doğrulanmalıdır.
+## 5. Harita Keşfi ve Profil Analitiği (Feature 10 & 11)
 
-| Metot ve yol | İstek / yanıt |
-| --- | --- |
-| `GET /api/csrf` | `{ "token": "...", "headerName": "..." }` |
-| `POST /api/auth/register` | `{ "username": "...", "email": "...", "password": "..." }`; 201 ve mevcut kullanıcı DTO'su. Username 3–30 alphanumeric/underscore, parola 8–72 karakter. |
-| `POST /api/auth/login` | `{ "username": "...", "password": "..." }`; geçerli kimlik bilgileri ile session oluşturur ve mevcut kullanıcı DTO'sunu döndürür. |
-| `GET /api/auth/me` | Oturum gerekir; `{id,username,email,bio,profileImageUrl}`. |
-| `POST /api/auth/logout` | Oturumu kapatır, 204. |
+| Metot ve Yol | Yetki | Açıklama |
+| --- | --- | --- |
+| `GET /api/map/photos?minLat=&maxLat=&minLng=&maxLng=&category=&tag=&limit=200` | Herkese açık | Sınırlı harita işaretçileri (yalnızca `location_published=1` ve public aktif fotoğraflar). |
+| `POST /api/photos/{id}/view` | Görünürlük | Günlük tekilleştirilmiş görüntülenme kaydı (204, IP saklamaz). |
+| `GET /api/users/{username}/stats` | Herkese açık | Herkese açık profil istatistikleri (özel/silinmiş veriyi sızdırmaz). |
+| `GET /api/analytics/me` | Oturum (Sahip) | Sahip-özel analitik (açık/özel kırılımı, en çok beğenilen 5 fotoğraf, son 30 günlük aktivite). |
 
-Registration service, username/e-posta çakışmasını kontrol eder, parolayı BCrypt ile hash'ler ve kullanıcı ile master album'ü aynı database transaction'ında kaydeder. Public endpoint'te e-posta döndürülmemelidir; burada gösterilen DTO yalnız kayıt/giriş ve mevcut oturum için kullanılır.
+## 6. Yönetim ve Moderasyon (Feature 12 — Yalnız `ROLE_ADMIN`)
 
-## Profiller ve sunucu render'ı
-
-| Metot ve yol | Girdi / yanıt |
-| --- | --- |
-| `GET /api/users` | Public `{id, username, bio, profileImageUrl}` profilleri. |
-| `GET /api/users/{username}` | Aynı public DTO; e-posta ve parola hash'i içermez. |
-| `PUT /api/users/me` | Oturum + CSRF gerekir. `{username,email,bio,profileImageUrl}`; çakışan username veya e-posta için 409. URL boş veya HTTP(S) olmalı. Username değiştirilirse session geçersiz kılınır; yeniden giriş gerekir. |
-| `GET /portfolio/{username}` | `PortfolioPageController` tarafından üretilen HTML; veritabanından model verisi ve yalnız public album'ler. Bilinmeyen kullanıcı 404. |
-
-## Albümler
-
-Album yanıtı `{id,name,description,parentId,master,private,ownerUsername}` şeklindedir. Sahip dışındaki kullanıcılar private veya silinmiş ata zincirine erişemez.
-
-| Metot ve yol | Girdi / yanıt |
-| --- | --- |
-| `GET /api/albums?username=...&parentId=...` | Kullanıcıya ait görülebilen album'ler; `parentId` isteğe bağlıdır. Username verilmezse giriş yapan kullanıcı kullanılır. |
-| `GET /api/albums/{id}` | Görülebilen bir album. |
-| `POST /api/albums` | Oturum + CSRF. `{name,description,parentId,private}`; 201. `parentId` boşsa master album kullanılır. |
-| `PUT /api/albums/{id}` | Oturum + CSRF + sahiplik. Aynı JSON; master taşınamaz, döngü yasak. |
-| `DELETE /api/albums/{id}?mode=move` | Oturum + CSRF + sahiplik. İçerik parent'a taşınır, seçilen album soft-delete edilir; 204. Özel fotoğraflar public parent'a açılacaksa 409; önce başka private albüme taşıyın. |
-| `DELETE /api/albums/{id}?mode=recursive` | Oturum + CSRF + sahiplik. Album ve alt album'ler soft-delete edilir; 204. Master silinemez. |
-
-## Fotoğraflar
-
-| Metot ve yol | Girdi / yanıt |
-| --- | --- |
-| `GET /api/photos?search=...&category=...&tag=...&albumId=...&page=0&size=20` | Opsiyonel filtreler, `{content,last,number}`. Sayfa 0'dan başlar, size 1–100 arasındadır. |
-| `GET /api/photos/{id}` | Görülebilen fotoğrafın metadata'sı. |
-| `POST /api/photos` | Oturum + CSRF, `multipart/form-data`: `file`, `title`, `albumId`, opsiyonel `description`, `location`, `categoryId`, virgülle ayrılmış `tags`; 201. |
-| `PUT /api/photos/{id}` | Oturum + CSRF + sahiplik; JSON `{title,description,location,albumId,categoryId,tags}`. Hedef album de kullanıcının olmalıdır. |
-| `DELETE /api/photos/{id}` | Oturum + CSRF + sahiplik; fotoğraf soft-delete edilir, 204. |
-| `GET /api/photos/{id}/image?size=full` | Görünürlük kontrolünden sonra sunucu tarafından iletilen image; `size=thumb` küçük sürüm. Başka boyut 400. |
-
-Fotoğraf yanıtı `id`, `title`, `description`, `location`, `imageUrl`, `thumbnailUrl`, `albumId`, `ownerUsername`, `categoryId`, `tags`, `likeCount`, `liked` içerir. Dosya başlığı JPEG/PNG/WebP olmalı, boyut 10 MiB'ı geçmemelidir. Cloudinary ayarlanmamışsa görüntü işlemi 503, harici yükleme veya delivery hatası 502 döndürebilir. Soft deletion Cloudinary nesnesini hemen silmez; kalıcı cleanup zamanlayıcısı henüz mevcut değildir.
+| Metot ve Yol | Yetki | Açıklama |
+| --- | --- | --- |
+| `GET /api/admin/dashboard` | `ADMIN` | Platform geneli özet istatistikler. |
+| `GET /api/admin/users?q=&page=0&size=25` | `ADMIN` | Kullanıcı arama ve rol/askı durumu listeleme. |
+| `GET /api/admin/photos?q=&page=0&size=25` | `ADMIN` | Yalnızca herkese açık fotoğrafların moderasyon listesi (özel albümler açılmaz). |
+| `GET /api/admin/comments?page=0&size=25` | `ADMIN` | Herkese açık fotoğraflardaki yorumların moderasyon listesi. |
+| `GET /api/admin/audit?page=0&size=25` | `ADMIN` | Denetim kayıtları (`moderation_actions`). |
+| `PATCH /api/admin/users/{id}/suspension` | `ADMIN` | `{suspended, reason}`; askıya alınca mevcut oturum anında reddedilir. |
+| `PATCH /api/admin/photos/{id}/moderation` | `ADMIN` | `{hidden, reason}`; fotoğrafı herkese açık görünümden geri alınabilir şekilde gizler. |
+| `PATCH /api/admin/comments/{id}/moderation` | `ADMIN` | `{hidden, reason}`; yorumu geri alınabilir şekilde gizler. |
+| `POST /api/admin/categories` / `PUT /api/admin/categories/{id}` / `DELETE /api/admin/categories/{id}?reason=` | `ADMIN` | Kategori oluşturma, yeniden adlandırma ve silme (denetim kayıtlı). |
