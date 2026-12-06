@@ -7,4 +7,5 @@ public interface AlbumRepository extends JpaRepository<Album, Long> {
     Optional<Album> findByOwnerIdAndMasterTrue(Long ownerId);
     List<Album> findByOwnerId(Long ownerId);
     List<Album> findByParentId(Long parentId);
+    List<Album> findByOwnerUsernameIgnoreCaseAndDeletedAtIsNotNull(String username);
 }
